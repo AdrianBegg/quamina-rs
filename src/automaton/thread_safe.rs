@@ -312,6 +312,8 @@ pub struct FrozenValueMatcher<X: Clone + Eq + Hash> {
     singleton_transition: Option<Arc<FrozenFieldMatcher<X>>>,
     /// Whether this matcher has numeric patterns (for Q-number conversion)
     has_numbers: bool,
+    /// Whether some transitions lead to the same next state
+    shares_next: bool,
     /// Mapping from FieldMatcher pointer (as usize) to FrozenFieldMatcher
     /// Uses FxHashMap for fast integer key lookup
     transition_map: FxHashMap<usize, Arc<FrozenFieldMatcher<X>>>,
@@ -345,6 +347,7 @@ impl<X: Clone + Eq + Hash> FrozenValueMatcher<X> {
             singleton_match: None,
             singleton_transition: None,
             has_numbers: false,
+            shares_next: false,
             transition_map: FxHashMap::default(),
             multi_condition_nfas: Vec::new(),
             main_arena: None,
@@ -525,6 +528,11 @@ impl<X: Clone + Eq + Hash> FrozenValueMatcher<X> {
             }
         }
 
+        if self.shares_next
+            && let Transitions::Many(states) = &mut result
+        {
+            bufs.arena_bufs.dedup(states);
+        }
         result
     }
 }
@@ -1086,6 +1094,7 @@ impl<X: Clone + Eq + Hash + Send + Sync> ThreadSafeCoreMatcher<X> {
             singleton_match,
             singleton_transition,
             has_numbers: mutable.has_numbers.get(),
+            shares_next: mutable.shares_next.get(),
             transition_map,
             multi_condition_nfas,
             main_arena,

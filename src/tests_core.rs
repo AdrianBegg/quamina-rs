@@ -2800,31 +2800,235 @@ fn test_zero_states_panics() {
 
 // --- State Count Limit Tests ---
 
+/// `count` fields that each mix matcher types, then a long wildcard.
+fn mixed_fields(count: usize, wildcard: &str) -> String {
+    let mut fields: Vec<String> = (0..count)
+        .map(|i| format!(r#""f{i:02}": ["bz", {{"prefix": "b"}}, {{"suffix": "z"}}]"#))
+        .collect();
+    fields.push(format!(r#""z": [{{"wildcard": "{wildcard}*"}}]"#));
+    format!("{{{}}}", fields.join(", "))
+}
+
+// MIRI SKIP RATIONALE: 40 fields take ~85s under Miri. Coverage:
+// test_mixed_matchers_do_not_leak_into_other_patterns takes the same paths.
 #[test]
-fn test_state_limit_exceeded() {
-    // With a tiny state limit of 2, a pattern with 2 mixed-type fields
-    // each having 2 matchers would produce 4 states (2^2), exceeding the limit.
+#[cfg_attr(miri, ignore)]
+fn test_mixed_matchers_do_not_multiply_states() {
+    // A state for each matcher would be 3^40 states here.
     let mut q = QuaminaBuilder::<&str>::new()
-        .with_max_states_per_pattern(2)
+        .with_max_states_per_pattern(1)
         .build()
         .unwrap();
+    q.add_pattern("p", &mixed_fields(40, "w")).unwrap();
 
-    // Single field with mixed matchers: exact + prefix → 2 states (within limit)
-    let r1 = q.add_pattern("ok", r#"{"a": ["x", {"prefix": "y"}]}"#);
-    assert!(r1.is_ok(), "2 states should be within limit of 2");
+    // Each value meets all three matchers of its field, so matching does not
+    // end if it takes the three ways separately.
+    let event = |odd: Option<usize>| {
+        let mut fields: Vec<String> = (0..40)
+            .map(|i| {
+                let value = if odd == Some(i) { "no" } else { "bz" };
+                format!(r#""f{i:02}": "{value}""#)
+            })
+            .collect();
+        fields.push(r#""z": "wxyz""#.to_string());
+        format!("{{{}}}", fields.join(", "))
+    };
+    assert_matches!(q, event(None), vec!["p"]);
+    for odd in [0, 20, 39] {
+        assert_no_match!(q, event(Some(odd)));
+    }
+}
 
-    // Two fields with mixed matchers: 2 * 2 = 4 states (exceeds limit)
-    let r2 = q.add_pattern(
-        "bad",
-        r#"{"a": ["x", {"prefix": "y"}], "b": ["m", {"prefix": "n"}]}"#,
-    );
-    assert!(r2.is_err(), "4 states should exceed limit of 2");
+// MIRI SKIP RATIONALE: long wildcards take ~75s under Miri. Coverage:
+// test_mixed_matchers_do_not_leak_into_other_patterns takes the same paths.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_mixed_matchers_do_not_copy_later_fields() {
+    let bytes = |count: usize| {
+        let mut q = Quamina::new();
+        q.add_pattern("p", &mixed_fields(count, &"w".repeat(200)))
+            .unwrap();
+        q.matcher_stats().bytes
+    };
+    let (one, eight) = (bytes(1), bytes(8));
     assert!(
-        r2.unwrap_err()
-            .to_string()
-            .contains("field-matcher state count"),
-        "error should mention state count"
+        eight < one * 2,
+        "8 fields before the wildcard take {eight} bytes, 1 takes {one}"
     );
+}
+
+#[test]
+fn test_mixed_matchers_do_not_leak_into_other_patterns() {
+    // "p2" and "p3" use a value that is one of the ways through "p1". The
+    // other ways through "p1" must not lead into them, in any add order.
+    let patterns = [
+        ("p1", r#"{"a": ["x", {"prefix": "y"}, 5], "b": ["1"]}"#),
+        ("p2", r#"{"a": ["x"], "b": ["2"]}"#),
+        ("p3", r#"{"a": [{"prefix": "y"}], "b": ["3"]}"#),
+        ("p4", r#"{"a": [5, "x"], "b": ["2"]}"#),
+    ];
+    let expected: [(&str, &[&str]); 8] = [
+        (r#"{"a": "x", "b": "1"}"#, &["p1"]),
+        (r#"{"a": "yy", "b": "1"}"#, &["p1"]),
+        (r#"{"a": 5, "b": "1"}"#, &["p1"]),
+        (r#"{"a": "x", "b": "2"}"#, &["p2", "p4"]),
+        (r#"{"a": "yy", "b": "2"}"#, &[]),
+        (r#"{"a": 5, "b": "2"}"#, &["p4"]),
+        (r#"{"a": "yy", "b": "3"}"#, &["p3"]),
+        (r#"{"a": "x", "b": "3"}"#, &[]),
+    ];
+    for first in 0..patterns.len() {
+        for reversed in [false, true] {
+            let mut order = patterns;
+            order.rotate_left(first);
+            if reversed {
+                order.reverse();
+            }
+            let mut q = Quamina::new();
+            for (id, pattern) in order {
+                q.add_pattern(id, pattern).unwrap();
+            }
+            for (event, ids) in expected {
+                let mut found = q.matches_for_event(event.as_bytes()).unwrap();
+                found.sort_unstable();
+                assert_eq!(found, ids, "{event}, patterns added as {order:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_rejected_mixed_matchers_do_not_leak_into_other_patterns() {
+    // The wildcard is over the budget, after "x" already leads to the state of
+    // the rejected pattern. The next pattern must not use that state.
+    let mut q = QuaminaBuilder::<&str>::new()
+        .with_arena_byte_budget(4_000)
+        .build()
+        .unwrap();
+    let rejected = format!(
+        r#"{{"a": ["x", {{"wildcard": "{}*"}}], "b": ["1"]}}"#,
+        "w".repeat(200)
+    );
+    assert_add_err!(q, "rejected", &rejected);
+    assert_add_ok!(q, "p", r#"{"a": ["y", "z"], "b": ["2"]}"#);
+
+    assert_matches!(q, r#"{"a": "y", "b": "2"}"#, vec!["p"]);
+    assert_no_match!(q, r#"{"a": "x", "b": "2"}"#);
+    assert_no_match!(q, r#"{"a": "x", "b": "1"}"#);
+}
+
+const MIXED_MATCHERS: [&str; 20] = [
+    r#""a""#,
+    r#""b""#,
+    r#""bz""#,
+    r#""10.0.0.7""#,
+    "5",
+    "12",
+    "true",
+    "null",
+    r#"{"prefix": "b"}"#,
+    r#"{"suffix": "z"}"#,
+    r#"{"wildcard": "c*d"}"#,
+    r#"{"shellstyle": "*z"}"#,
+    r#"{"numeric": [">", 10, "<=", 20]}"#,
+    r#"{"numeric": ["<", 0]}"#,
+    r#"{"cidr": "10.0.0.0/24"}"#,
+    r#"{"equals-ignore-case": "BZ"}"#,
+    r#"{"anything-but": ["a", "b"]}"#,
+    r#"{"anything-but": [5, 7]}"#,
+    r#"{"regexp": "b.*|1[0-9.]+"}"#,
+    r#"{"regexp": "b(?!z).?"}"#,
+];
+const MIXED_VALUES: [&str; 13] = [
+    r#""a""#,
+    r#""b""#,
+    r#""bz""#,
+    r#""Bz""#,
+    r#""cxd""#,
+    r#""10.0.0.7""#,
+    r#""10.0.1.7""#,
+    "5",
+    "12",
+    "-3",
+    "15.5",
+    "true",
+    "null",
+];
+
+/// A field with several matchers matches what its matchers match alone: each
+/// pattern is compared with the patterns of all the ways through it.
+// MIRI SKIP RATIONALE: builds thousands of matchers. Coverage:
+// test_mixed_matchers_do_not_leak_into_other_patterns takes the same paths.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_mixed_matchers_equal_the_separate_patterns() {
+    use rand::rngs::StdRng;
+    use rand::{RngExt, SeedableRng};
+
+    fn pick<'a>(rng: &mut StdRng, from: &[&'a str]) -> &'a str {
+        from[rng.random_range(0..from.len())]
+    }
+    let pattern = |k: &str, v: &str, t: &str| {
+        format!(r#"{{"items": {{"k": [{k}], "v": [{v}]}}, "t": [{t}]}}"#)
+    };
+
+    for mode in [
+        MatcherBuildMode::BuiltForComfort,
+        MatcherBuildMode::BuiltForSpeed,
+    ] {
+        let mut rng = StdRng::seed_from_u64(77);
+        let mut hits = 0;
+        for round in 0..150 {
+            let mut mixed = Quamina::<usize>::new();
+            let mut separate = Quamina::<usize>::new();
+            mixed.set_matcher_build_mode(mode);
+            separate.set_matcher_build_mode(mode);
+            let mut patterns = Vec::new();
+            for id in 0..5 {
+                let mut matchers = || -> Vec<&str> {
+                    (0..rng.random_range(1..=3))
+                        .map(|_| pick(&mut rng, &MIXED_MATCHERS))
+                        .collect()
+                };
+                let (k, v, t) = (matchers(), matchers(), matchers());
+                let whole = pattern(&k.join(", "), &v.join(", "), &t.join(", "));
+                mixed.add_pattern(id, &whole).unwrap();
+                patterns.push(whole);
+                for k in &k {
+                    for v in &v {
+                        for t in &t {
+                            separate.add_pattern(id, &pattern(k, v, t)).unwrap();
+                        }
+                    }
+                }
+            }
+            for _ in 0..30 {
+                let mut value = || pick(&mut rng, &MIXED_VALUES);
+                let event = format!(
+                    r#"{{"items": [{{"k": {}, "v": [{}, {}]}}, {{"k": {}, "v": {}}}], "t": {}}}"#,
+                    value(),
+                    value(),
+                    value(),
+                    value(),
+                    value(),
+                    value()
+                );
+                let mut found = mixed.matches_for_event(event.as_bytes()).unwrap();
+                let mut expected = separate.matches_for_event(event.as_bytes()).unwrap();
+                found.sort_unstable();
+                expected.sort_unstable();
+                hits += expected.len();
+                assert_eq!(
+                    found, expected,
+                    "{mode:?} round {round}, {event} on {patterns:#?}"
+                );
+            }
+        }
+        assert!(
+            hits > 500,
+            "only {hits} matches: the events test too little"
+        );
+    }
 }
 
 #[test]
@@ -3125,23 +3329,6 @@ fn test_builder_with_arena_byte_budget_is_applied() {
     assert!(
         r1.is_err() || r2.is_err(),
         "at least one pattern must be rejected with 1-byte arena budget"
-    );
-}
-
-/// Verify with_max_states_per_pattern is applied: default is 1024, setting
-/// to 1 means mixed-type fields should exceed the limit.
-#[test]
-fn test_builder_with_max_states_per_pattern_is_applied() {
-    let mut q = QuaminaBuilder::<&str>::new()
-        .with_max_states_per_pattern(1)
-        .build()
-        .unwrap();
-
-    // Mixed exact + prefix on one field → 2 states → exceeds limit of 1
-    let result = q.add_pattern("p", r#"{"a": ["x", {"prefix": "y"}]}"#);
-    assert!(
-        result.is_err(),
-        "mixed-type pattern must be rejected with max_states=1"
     );
 }
 

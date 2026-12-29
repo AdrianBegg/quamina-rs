@@ -1637,6 +1637,13 @@ impl NfaBuffers {
         self.transitions.clear();
         self.seen_transitions.clear();
     }
+
+    /// Keep the first of each state in `states`. A value can meet more than one
+    /// matcher of a field, and must not take the later fields once for each.
+    pub fn dedup<T>(&mut self, states: &mut Vec<Arc<T>>) {
+        self.seen_transitions.clear();
+        states.retain(|state| self.seen_transitions.insert(Arc::as_ptr(state) as usize));
+    }
 }
 
 /// Value terminator (same as in small_table)

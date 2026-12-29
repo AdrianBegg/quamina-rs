@@ -230,20 +230,30 @@ impl<X: Clone + Eq + std::hash::Hash> MutableFieldMatcher<X> {
             })
             .collect();
 
+        // An add that failed can leave its state here.
+        vm.given_next.take();
+
         if all_exact.len() == matchers.len() {
             // All matchers are Exact strings: insert them into one shared trie
             // so they share a single continuation.
             let next_fm = vm.add_string_transitions_bulk(&all_exact, budget)?;
             return Ok(vec![next_fm]);
         }
-
-        // Fall back to one-by-one processing
-        let mut next_states = Vec::new();
-        for matcher in matchers {
-            let next_fm = vm.add_transition(matcher, budget)?;
-            next_states.push(next_fm);
+        if let [matcher] = matchers {
+            return Ok(vec![vm.add_transition(matcher, budget)?]);
         }
-        Ok(next_states)
+
+        // The matchers of a field are alternatives, so they lead to one state.
+        // A state for each would multiply the states of every later field. The
+        // state is new, so no other pattern leads to it.
+        let next = Rc::new(Self::new());
+        vm.given_next.replace(Some(next.clone()));
+        vm.shares_next.set(true);
+        for matcher in matchers {
+            vm.add_transition(matcher, budget)?;
+        }
+        vm.given_next.take();
+        Ok(vec![next])
     }
 
     /// Transition on a field value during matching
@@ -272,6 +282,11 @@ pub struct MutableValueMatcher<X: Clone + Eq + std::hash::Hash> {
     pub(crate) singleton_transition: RefCell<Option<Rc<MutableFieldMatcher<X>>>>,
     /// Whether this matcher has numeric patterns (for Q-number conversion)
     pub(crate) has_numbers: Cell<bool>,
+    /// The state that added transitions lead to. `None` gives each a new state.
+    pub(crate) given_next: RefCell<Option<Rc<MutableFieldMatcher<X>>>>,
+    /// Whether some transitions lead to the same next state, so that one value
+    /// can reach a state more than once
+    pub(crate) shares_next: Cell<bool>,
     /// Mapping from `Arc<FieldMatcher>` to `Rc<MutableFieldMatcher<X>>`
     /// This bridges the automaton's field transitions to our mutable field matchers
     pub(crate) transition_map: RefCell<FxHashMap<*const FieldMatcher, Rc<MutableFieldMatcher<X>>>>,
@@ -332,6 +347,8 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
             singleton_match: RefCell::new(None),
             singleton_transition: RefCell::new(None),
             has_numbers: Cell::new(false),
+            given_next: RefCell::new(None),
+            shares_next: Cell::new(false),
             transition_map: RefCell::new(FxHashMap::default()),
             multi_condition_nfas: RefCell::new(Vec::new()),
             arena_bufs: RefCell::new(ArenaNfaBuffers::new()),
@@ -379,10 +396,15 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
     }
 
     fn new_registered_transition(&self) -> RegisteredTransition<X> {
-        self.register_transition(
-            Rc::new(MutableFieldMatcher::new()),
-            Arc::new(FieldMatcher::new()),
-        )
+        self.register_transition(self.next_state(), Arc::new(FieldMatcher::new()))
+    }
+
+    /// The state for a new transition: the given one, else a new one.
+    fn next_state(&self) -> Rc<MutableFieldMatcher<X>> {
+        self.given_next
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| Rc::new(MutableFieldMatcher::new()))
     }
 
     fn remove_transition(&self, transition_key: *const FieldMatcher) {
@@ -771,8 +793,13 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
         let singleton = self.singleton_match.borrow();
         let singleton_trans = self.singleton_transition.borrow();
 
+        // A later equal exact match reuses the state of a singleton. A given
+        // state has other ways in, so it must not be the state of a singleton.
+        let has_given_next = self.given_next.borrow().is_some();
+
         // Check if virgin state (no singleton, no main_arena, no suffix_arena)
-        let is_virgin = singleton.is_none()
+        let is_virgin = !has_given_next
+            && singleton.is_none()
             && self.main_arena.borrow().is_none()
             && self.suffix_arena.borrow().is_none();
 
@@ -788,7 +815,8 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
         }
 
         // Check if singleton matches
-        if let Some(ref existing) = *singleton
+        if !has_given_next
+            && let Some(ref existing) = *singleton
             && existing == val
         {
             return Ok(singleton_trans.as_ref().unwrap().clone());
@@ -1025,7 +1053,7 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
         tree: &crate::regexp::RegexpRoot,
         budget: usize,
     ) -> Result<Rc<MutableFieldMatcher<X>>, crate::QuaminaError> {
-        let next_fm = Rc::new(MutableFieldMatcher::new());
+        let next_fm = self.next_state();
 
         let (arena, start, field_matcher_arc) = make_regexp_nfa_arena_within(tree, budget)?;
         let marks_main_arena_nfa = arena.is_nondeterministic();
@@ -1049,7 +1077,7 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
     ) -> Result<Rc<MutableFieldMatcher<X>>, crate::QuaminaError> {
         use crate::json::LookaroundCondition;
 
-        let next_fm = Rc::new(MutableFieldMatcher::new());
+        let next_fm = self.next_state();
 
         // Build primary pattern automaton (with quote transitions for field values).
         // A lookbehind runs ahead of the primary and a trailing lookahead runs past
@@ -3228,7 +3256,7 @@ mod tests {
             Matcher::Exact("\"a\"".to_string()),
             Matcher::NumericExact(42.0),
         ];
-        assert_eq!(fm.add_transition("p", &matchers, 0).unwrap().len(), 2);
+        assert_eq!(fm.add_transition("p", &matchers, 0).unwrap().len(), 1);
 
         let transitions = fm.transitions.borrow();
         let vm = transitions.get("p").expect("value matcher present");
