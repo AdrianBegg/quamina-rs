@@ -8,6 +8,9 @@ Style inspired by [ripgrep's CHANGELOG](https://github.com/BurntSushi/ripgrep/bl
 
 ## [Unreleased]
 
+### Added
+- `Quamina::into_frozen` returns a `FrozenQuamina`, which only matches and frees the memory that pattern changes need
+
 ### Changed
 - Synced Go upstream through e824611
 

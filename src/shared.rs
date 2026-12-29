@@ -45,17 +45,21 @@ pub struct SharedQuamina<X: Clone + Eq + Hash + Send + Sync = String> {
 
 /// All that a match reads, published together. Thus a match never uses the
 /// automaton of one update with the deleted patterns of a different update.
-struct Snapshot<X: Clone + Eq + Hash> {
+pub struct Snapshot<X: Clone + Eq + Hash> {
     root: Arc<FrozenFieldMatcher<X>>,
     matching: MatchContext<X>,
 }
 
 impl<X: Clone + Eq + Hash + Send + Sync> Snapshot<X> {
-    fn of(q: &Quamina<X>) -> Self {
+    pub fn of(q: &Quamina<X>) -> Self {
         Self {
             root: Arc::clone(&q.automaton.frozen_root()),
             matching: q.matching.clone(),
         }
+    }
+
+    pub fn matches_for_event(&self, event: &[u8]) -> Result<Vec<X>, QuaminaError> {
+        self.matching.matches_for_event(|| &self.root, event)
     }
 }
 
@@ -75,10 +79,7 @@ impl<X: Clone + Eq + Hash + Send + Sync> SharedQuamina<X> {
     ///
     /// The same as [`Quamina::matches_for_event`].
     pub fn matches_for_event(&self, event: &[u8]) -> Result<Vec<X>, QuaminaError> {
-        let snapshot = self.snapshot.load();
-        snapshot
-            .matching
-            .matches_for_event(|| &snapshot.root, event)
+        self.snapshot.load().matches_for_event(event)
     }
 
     /// Run `f` on the patterns, then publish them to later matches.

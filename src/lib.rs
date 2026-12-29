@@ -14,6 +14,7 @@ mod case_folding;
 #[doc(hidden)]
 pub mod flatten_json;
 mod flattener;
+mod frozen;
 #[doc(hidden)]
 pub mod json;
 #[doc(hidden)]
@@ -36,6 +37,7 @@ mod kani_proofs;
 // Re-export flattener types for custom implementations
 pub use crate::flatten_json::ArrayPos;
 pub use crate::flattener::{Flattener, JsonFlattener, OwnedField, SegmentsTreeTracker};
+pub use crate::frozen::FrozenQuamina;
 pub use crate::shared::SharedQuamina;
 
 use automaton::{FrozenFieldMatcher, NfaBuffers, ThreadSafeCoreMatcher};
