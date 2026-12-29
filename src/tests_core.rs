@@ -2844,7 +2844,7 @@ const FIELD_VALUES: [&str; 16] = [
 
 #[test]
 fn test_a_pattern_does_not_change_the_matches_of_another_pattern() {
-    let pair_stride = if cfg!(miri) { 97 } else { 1 };
+    let pair_stride = if cfg!(miri) { 281 } else { 1 };
     let pattern = |matchers: &str| format!(r#"{{"k": [{matchers}]}}"#);
     let events = FIELD_VALUES.map(|value| format!(r#"{{"k": {value}}}"#));
 
