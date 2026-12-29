@@ -14,6 +14,7 @@ Style inspired by [ripgrep's CHANGELOG](https://github.com/BurntSushi/ripgrep/bl
 ### Fixed
 - An event number like `1.`, `1.e2`, `1e+` or `23z` fails with `QuaminaError::InvalidJson` (ported from Go 3655ec9)
 - `[">", 0, "<", 100]` does not match `0`. Some ranges with `>` matched the lower bound (#285)
+- An exact match added after a numeric range, `anything-but`, `equals-ignore-case` or `regexp` matcher on the same field does not match the other values of that matcher. For example, `[5]` after `[{"numeric": [">", 3]}]` matched `7`
 
 ## [0.8.1] — 2026-12-05
 

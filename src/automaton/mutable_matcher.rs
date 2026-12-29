@@ -285,6 +285,7 @@ pub struct MutableValueMatcher<X: Clone + Eq + std::hash::Hash> {
     /// Whether main_arena contains NFA states (epsilon transitions or spinout states).
     /// When false, the fast traverse_arena_dfa path can be used instead of traverse_arena_nfa.
     pub(crate) main_arena_is_nfa: RefCell<bool>,
+    pub(crate) main_arena_has_only_exact_values: Cell<bool>,
     /// Separate DFA trie for suffix patterns, traversed backward (right-to-left).
     /// Contains reversed suffix bytes; uses traverse_arena_dfa_backward at match time.
     pub(crate) suffix_arena: RefCell<Option<(StateArena, StateId)>>,
@@ -337,6 +338,7 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
             arena_bufs: RefCell::new(ArenaNfaBuffers::new()),
             main_arena: RefCell::new(None),
             main_arena_is_nfa: RefCell::new(false),
+            main_arena_has_only_exact_values: Cell::new(true),
             suffix_arena: RefCell::new(None),
             closure_scratch: RefCell::new(ClosureScratch::new()),
             frozen: FrozenCache::default(),
@@ -585,6 +587,7 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
         new_start: StateId,
         budget: usize,
     ) -> Result<(), crate::QuaminaError> {
+        self.main_arena_has_only_exact_values.set(false);
         if let Some(singleton) = self.take_singleton_as_arena() {
             let (merged, merged_start) =
                 merge_start_states(&singleton.arena, singleton.start, &new_arena, new_start);
@@ -725,6 +728,10 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
             return self.add_string_transition(values[0], budget);
         }
 
+        if !self.main_arena_has_only_exact_values.get() {
+            return self.merge_exact_values(values, budget);
+        }
+
         // Create a shared next state for all new values
         let snapshot = self.begin_direct_main_arena_insert();
         let registered = self.new_registered_transition();
@@ -762,6 +769,21 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
         Ok(registered.next_fm)
     }
 
+    fn merge_exact_values(
+        &self,
+        values: &[&[u8]],
+        budget: usize,
+    ) -> Result<Rc<MutableFieldMatcher<X>>, crate::QuaminaError> {
+        let registered = self.new_registered_transition();
+        let mut arena = StateArena::new();
+        let start = arena.alloc();
+        for value in values {
+            insert_string(&mut arena, start, value, registered.next_arc.clone());
+        }
+        arena.precompute_epsilon_closures();
+        self.merge_registered_with_singleton(registered, arena, start, budget, false)
+    }
+
     fn add_string_transition(
         &self,
         val: &[u8],
@@ -795,6 +817,10 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
         }
         drop(singleton);
         drop(singleton_trans);
+
+        if !self.main_arena_has_only_exact_values.get() {
+            return self.merge_exact_values(&[val], budget);
+        }
 
         // Need to build arena-based automaton
         let snapshot = self.begin_direct_main_arena_insert();
@@ -841,6 +867,14 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
 
         // Get Q-number representation
         let q_num = crate::numbits::q_num_from_f64(num);
+
+        if !self.main_arena_has_only_exact_values.get() {
+            let added = self.merge_exact_values(&[val, &q_num], budget);
+            if added.is_err() {
+                self.has_numbers.set(old_has_numbers);
+            }
+            return added;
+        }
 
         let snapshot = self.begin_direct_main_arena_insert();
         let registered = self.new_registered_transition();
