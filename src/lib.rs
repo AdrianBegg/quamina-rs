@@ -247,7 +247,7 @@ pub(crate) fn fmt_tree_level(
 /// - **Nesting depth**: bounds the work a deeply nested pattern can cause
 /// - **Field count**: prevents wide patterns with hundreds of fields
 /// - **Arena byte budget**: per-field backstop that catches automaton complexity whatever produced it
-/// - **State count**: a backstop on the field-matcher states of one pattern
+/// - **State count**: limits the field-matcher states of one pattern
 ///
 /// # Defaults
 /// - `max_pattern_depth`: 10000 (Go Quamina's JSON nesting limit)
@@ -267,9 +267,6 @@ pub struct PatternLimits {
     /// passes the budget is rejected even if the finished automaton would fit.
     pub arena_byte_budget: usize,
     /// Maximum number of field-matcher states during pattern construction (default: 1024).
-    ///
-    /// The matchers of one field share their next state, so a pattern has one state
-    /// for each field and does not get to this limit. It stays as a backstop.
     pub max_states_per_pattern: usize,
 }
 
@@ -558,7 +555,6 @@ impl<X: Clone + Eq + Hash + Send + Sync> QuaminaBuilder<X> {
     /// let mut q = QuaminaBuilder::<&str>::new()
     ///     .with_max_states_per_pattern(1)
     ///     .build()?;
-    /// // Two matchers for one field need one state.
     /// q.add_pattern("p", r#"{"a": ["x", {"prefix": "y"}]}"#)?;
     /// # Ok(())
     /// # }

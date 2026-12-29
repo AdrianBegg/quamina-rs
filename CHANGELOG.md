@@ -10,7 +10,7 @@ Style inspired by [ripgrep's CHANGELOG](https://github.com/BurntSushi/ripgrep/bl
 
 ### Changed
 - Synced Go upstream through e824611
-- A field that mixes matcher types, like `["a", {"prefix": "b"}]`, adds one state, not one for each matcher. Before, K such fields with N matchers each made N^K states, and each state had its own copy of the later fields. No pattern gets to `max_states_per_pattern` now
+- The matchers of one field, like `["a", {"prefix": "b"}]`, share one next state. K fields with N mixed matchers each do not make N^K states. Patterns do not reach `max_states_per_pattern`
 
 ### Fixed
 - An event number like `1.`, `1.e2`, `1e+` or `23z` fails with `QuaminaError::InvalidJson` (ported from Go 3655ec9)
