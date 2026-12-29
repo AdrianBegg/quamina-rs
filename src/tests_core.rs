@@ -2750,6 +2750,21 @@ fn test_clone_preserves_arena_budget() {
 
 /// Errors must return the PatternTooComplex variant specifically.
 #[test]
+fn every_added_range_matches_after_the_automaton_is_compacted() {
+    let mut q = Quamina::<usize>::new();
+    for i in 0..20 {
+        q.add_pattern(i, &format!(r#"{{"x": [{{"numeric": [">", {i}]}}]}}"#))
+            .unwrap();
+    }
+    for value in 0..=20 {
+        let event = format!(r#"{{"x": {value}}}"#);
+        let mut hits = q.matches_for_event(event.as_bytes()).unwrap();
+        hits.sort_unstable();
+        assert_eq!(hits, (0..value).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn test_errors_return_pattern_too_complex_variant() {
     let mut q = QuaminaBuilder::<&str>::new()
         .with_max_pattern_depth(1)

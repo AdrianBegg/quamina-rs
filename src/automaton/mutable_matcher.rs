@@ -282,6 +282,7 @@ pub struct MutableValueMatcher<X: Clone + Eq + std::hash::Hash> {
     pub(crate) arena_bufs: RefCell<ArenaNfaBuffers>,
     /// Unified arena-based FA for all pattern types
     pub(crate) main_arena: RefCell<Option<(StateArena, StateId)>>,
+    main_arena_compaction_threshold: Cell<usize>,
     /// Whether main_arena contains NFA states (epsilon transitions or spinout states).
     /// When false, the fast traverse_arena_dfa path can be used instead of traverse_arena_nfa.
     pub(crate) main_arena_is_nfa: RefCell<bool>,
@@ -295,6 +296,8 @@ pub struct MutableValueMatcher<X: Clone + Eq + std::hash::Hash> {
     /// matcher must clear it: see [`FrozenCache`] for the rule.
     pub(crate) frozen: FrozenCache<FrozenValueMatcher<X>>,
 }
+
+const MIN_COMPACTION_THRESHOLD: usize = 128;
 
 struct TakenSingleton<X: Clone + Eq + std::hash::Hash> {
     arena: StateArena,
@@ -336,6 +339,7 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
             multi_condition_nfas: RefCell::new(Vec::new()),
             arena_bufs: RefCell::new(ArenaNfaBuffers::new()),
             main_arena: RefCell::new(None),
+            main_arena_compaction_threshold: Cell::new(MIN_COMPACTION_THRESHOLD),
             main_arena_is_nfa: RefCell::new(false),
             suffix_arena: RefCell::new(None),
             closure_scratch: RefCell::new(ClosureScratch::new()),
@@ -518,6 +522,12 @@ impl<X: Clone + Eq + std::hash::Hash> MutableValueMatcher<X> {
                 }
             }
             *existing_start = merged_start;
+            if existing_arena.len() > self.main_arena_compaction_threshold.get() {
+                (*existing_arena, *existing_start) =
+                    clone_arena_subset(existing_arena, merged_start);
+                self.main_arena_compaction_threshold
+                    .set(MIN_COMPACTION_THRESHOLD.max(2 * existing_arena.len()));
+            }
         } else {
             *main = Some((new_arena, new_start));
         }
@@ -4668,6 +4678,30 @@ mod tests {
                 .is_empty(),
             "rejected suffix pattern must not become visible"
         );
+    }
+
+    fn main_arena_len_and_threshold(initial_threshold: usize) -> (usize, usize) {
+        let vm = MutableValueMatcher::<usize>::new();
+        vm.main_arena_compaction_threshold.set(initial_threshold);
+        for i in 0..10 {
+            let wildcard = crate::json::Matcher::Wildcard(format!("a{i}*b{i}*c"));
+            vm.add_transition(&wildcard, 0).unwrap();
+        }
+        let len = vm.main_arena.borrow().as_ref().unwrap().0.len();
+        (len, vm.main_arena_compaction_threshold.get())
+    }
+
+    #[test]
+    fn main_arena_is_compacted_only_above_its_threshold() {
+        let (uncompacted, _) = main_arena_len_and_threshold(usize::MAX);
+        assert_eq!(
+            main_arena_len_and_threshold(uncompacted),
+            (uncompacted, uncompacted)
+        );
+
+        let (compacted, threshold) = main_arena_len_and_threshold(uncompacted - 1);
+        assert!(compacted < uncompacted);
+        assert_eq!(threshold, 2 * compacted);
     }
 
     #[test]

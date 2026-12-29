@@ -10,6 +10,7 @@ Style inspired by [ripgrep's CHANGELOG](https://github.com/BurntSushi/ripgrep/bl
 
 ### Changed
 - Synced Go upstream through e824611
+- `add_pattern` uses less memory when many patterns share a field; adding 5,000 overlapping numeric ranges peaks at 118 MiB (was 434 MiB) and takes longer
 
 ### Fixed
 - An event number like `1.`, `1.e2`, `1e+` or `23z` fails with `QuaminaError::InvalidJson` (ported from Go 3655ec9)
